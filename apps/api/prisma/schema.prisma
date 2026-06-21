@@ -1,0 +1,163 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Partner
+// ---------------------------------------------------------------------------
+
+model Partner {
+  id            String  @id @default(uuid()) @db.Uuid
+  name          String  @db.VarChar(255)
+  apiKeyHash    String  @unique @map("api_key_hash") @db.VarChar(255)
+  apiKeyPrefix  String  @map("api_key_prefix") @db.VarChar(16)
+  webhookUrl    String? @map("webhook_url") @db.VarChar(2048)
+  webhookSecret String  @map("webhook_secret") @db.VarChar(512) // AES-256-GCM encrypted at rest
+  isActive      Boolean @default(true) @map("is_active")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  jobs              Job[]
+  webhookDeliveries WebhookDelivery[]
+
+  @@index([apiKeyPrefix])
+  @@map("partners")
+}
+
+// ---------------------------------------------------------------------------
+// Job
+// ---------------------------------------------------------------------------
+
+model Job {
+  id             String    @id @default(uuid()) @db.Uuid
+  partnerId      String    @map("partner_id") @db.Uuid
+  idempotencyKey String    @map("idempotency_key") @db.VarChar(255)
+  status         JobStatus @default(PENDING)
+  metadata       Json      @db.JsonB
+  errorMessage   String?   @map("error_message") @db.Text
+
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+  completedAt DateTime? @map("completed_at") @db.Timestamptz
+
+  partner           Partner           @relation(fields: [partnerId], references: [id])
+  attachments       JobAttachment[]
+  report            Report?
+  webhookDeliveries WebhookDelivery[]
+
+  // One idempotency key per partner — the core idempotency constraint
+  @@unique([partnerId, idempotencyKey])
+  @@index([partnerId])
+  @@index([status])
+  @@index([createdAt(sort: Desc)])
+  @@map("jobs")
+}
+
+enum JobStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+// ---------------------------------------------------------------------------
+// JobAttachment
+// ---------------------------------------------------------------------------
+
+model JobAttachment {
+  id           String @id @default(uuid()) @db.Uuid
+  jobId        String @map("job_id") @db.Uuid
+  storagePath  String @map("storage_path") @db.VarChar(1024) // UUID-keyed path, never original filename
+  originalName String @map("original_name") @db.VarChar(512)
+  mimeType     String @map("mime_type") @db.VarChar(127)
+  sizeBytes    Int    @map("size_bytes")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  job Job @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId])
+  @@map("job_attachments")
+}
+
+// ---------------------------------------------------------------------------
+// Report
+// ---------------------------------------------------------------------------
+
+model Report {
+  id          String @id @default(uuid()) @db.Uuid
+  jobId       String @unique @map("job_id") @db.Uuid // one report per job
+  storagePath String @map("storage_path") @db.VarChar(1024)
+  sizeBytes   Int    @map("size_bytes")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  job            Job             @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  downloadTokens DownloadToken[]
+
+  @@map("reports")
+}
+
+// ---------------------------------------------------------------------------
+// DownloadToken
+// ---------------------------------------------------------------------------
+// The raw token is issued once and never stored. Only its SHA-256 hash lives
+// here. usedAt enables single-use enforcement without a DELETE race condition.
+
+model DownloadToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  reportId  String    @map("report_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash") @db.VarChar(64) // hex(SHA-256)
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz
+  usedAt    DateTime? @map("used_at") @db.Timestamptz
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  report Report @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([tokenHash])
+  @@index([expiresAt])
+  @@map("download_tokens")
+}
+
+// ---------------------------------------------------------------------------
+// WebhookDelivery
+// ---------------------------------------------------------------------------
+
+model WebhookDelivery {
+  id               String                @id @default(uuid()) @db.Uuid
+  jobId            String                @map("job_id") @db.Uuid
+  partnerId        String                @map("partner_id") @db.Uuid
+  eventType        String                @map("event_type") @db.VarChar(64) // "job.completed" | "job.failed"
+  payload          Json                  @db.JsonB
+  status           WebhookDeliveryStatus @default(PENDING)
+  attemptCount     Int                   @default(0) @map("attempt_count")
+  nextAttemptAt    DateTime?             @map("next_attempt_at") @db.Timestamptz
+  lastAttemptAt    DateTime?             @map("last_attempt_at") @db.Timestamptz
+  lastStatusCode   Int?                  @map("last_status_code")
+  lastResponseBody String?               @map("last_response_body") @db.Text
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  job     Job     @relation(fields: [jobId], references: [id])
+  partner Partner @relation(fields: [partnerId], references: [id])
+
+  @@index([jobId])
+  @@index([partnerId])
+  @@index([status, nextAttemptAt]) // used by webhook retry polling
+  @@map("webhook_deliveries")
+}
+
+enum WebhookDeliveryStatus {
+  PENDING
+  DELIVERED
+  FAILED
+  EXHAUSTED
+}

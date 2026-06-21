@@ -1,0 +1,39 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+build/
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# Storage (uploaded files and generated reports)
+apps/api/storage/uploads/
+apps/api/storage/reports/
+
+# Per-app node_modules
+apps/api/node_modules/
+apps/web/node_modules/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+.claude/
+
+# Test coverage
+coverage/
+
+# TypeScript cache
+*.tsbuildinfo
